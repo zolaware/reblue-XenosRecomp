@@ -44,6 +44,7 @@ struct ShaderRecompiler : StringBuffer
 
 #ifdef REBLUE_RECOMP
     bool hasShadowTexture = false;
+    uint32_t shadowTextureSlot = 0;
     uint32_t shadowTapUVCount = 0;
     std::unordered_map<uint32_t, uint32_t> shadowTapSlots;
 #endif

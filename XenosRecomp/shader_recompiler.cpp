@@ -802,8 +802,8 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
                 const uint32_t compA = ((instr.src1Swizzle >> (i * 2)) + i) & 0x3;
                 const uint32_t compB = ((instr.src2Swizzle >> (i * 2)) + i) & 0x3;
                 indent();
-                println("r{}.{} = shadowCmp2D(ShadowTexture_Texture2DDescriptorIndex, shadowTapUV[{}], r{}.{});",
-                    instr.vectorDest, SWIZZLES[i], shadowTapSlots[srcA * 4 + compA], srcB, SWIZZLES[compB]);
+                println("r{}.{} = shadowFilterTap(ShadowTexture_Texture2DDescriptorIndex, shadowTapUV, {}, {}, r{}.{}, useShadowComparison, shadowFilterState);",
+                    instr.vectorDest, SWIZZLES[i], shadowTapUVCount, shadowTapSlots[srcA * 4 + compA], srcB, SWIZZLES[compB]);
             }
             shadowCmpRewritten = true;
         }
@@ -1314,6 +1314,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
             strcmp(constantName, "ShadowTexture") == 0)
         {
             hasShadowTexture = true;
+            shadowTextureSlot = constantInfo->registerIndex;
         }
 #endif
 
@@ -1646,15 +1647,17 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 // (bd_shadow_distance), so re-anchor each such component on
                 // g_ShadowPcfScale (SharedConstants c20.z, byte 328, =
                 // max(1/distance, 1024/dimension)). Bit-exact identity at
-                // scale 1.0. Gated to pixel shaders sampling ShadowTexture;
+                // scale 1.0 for anchored taps. Gated to pixel shaders sampling ShadowTexture;
                 // the +/-3/1024 window (anchors excluded) matches exactly the
                 // kernel literals across every BD receiver and nothing else.
                 auto shadowKernelComponent = [&](uint32_t u) -> std::string
                 {
                     if (hasShadowTexture)
                     {
+                        // The raw 1/1024 stride staggers neighboring pixels,
+                        // producing a checkerboard even with bilinear PCF.
                         if (u == 0x3A800000)
-                            return fmt::format("(asfloat(0x{:X}u) * g_ShadowPcfScale)", u);
+                            return "0.0f";
                         float f;
                         memcpy(&f, &u, sizeof(f));
                         for (float anchor : { 0.5f, 1.0f })
@@ -1789,7 +1792,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
         out += "\tCubeMapData cubeMapData = (CubeMapData)0;\n";
 #ifdef REBLUE_RECOMP
         if (hasShadowTexture)
+        {
+            println("\tbool useShadowComparison = (g_ShadowComparisonSlots & (1u << {})) != 0;", shadowTextureSlot);
+            out += "\tShadowFilterState shadowFilterState = makeShadowFilterState(g_ShadowPcfMode, g_ShadowPcfSamples, g_ShadowPcfSize, g_ShadowPcfScale, g_ShadowPcssScale);\n";
+            out += "\tsetShadowNear(shadowFilterState, g_ShadowNearIndex, g_ShadowNearBand, g_ShadowNearRadiusScale, g_ShadowNearUV, g_ShadowNearDepth);\n";
             out += "\tfloat2 shadowTapUV[8] = (float2[8])0;\n";
+        }
 #endif
     }
 
