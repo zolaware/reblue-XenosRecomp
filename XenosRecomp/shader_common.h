@@ -56,15 +56,10 @@ struct PushConstants
 #define g_SintTexcoords            vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 324)
 #define g_ShadowPcfScale           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 328)
 #define g_ShadowComparisonSlots    vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 368)
-#define g_ShadowPcfMode            vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 372)
-#define g_ShadowPcfSamples         vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 376)
-#define g_ShadowPcfSize            vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 380)
-#define g_ShadowPcssScale          vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 384)
-#define g_ShadowNearIndex          vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 388)
-#define g_ShadowNearBand           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 392)
-#define g_ShadowNearRadiusScale    vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 396)
-#define g_ShadowNearUV             vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 400)
-#define g_ShadowNearDepth          vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 416)
+#define g_ShadowNearIndex          vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 372)
+#define g_ShadowNearBand           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 376)
+#define g_ShadowNearUV             vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 384)
+#define g_ShadowNearDepth          vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 400)
 #define g_PixelScaleInv            vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 344)
 #define g_ScaledFetchSlots         vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 352)
 #define g_FetchScale               vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 356)
@@ -95,15 +90,10 @@ struct PushConstants
     uint g_SintTexcoords : packoffset(c20.y); \
     float g_ShadowPcfScale : packoffset(c20.z); \
     uint g_ShadowComparisonSlots : packoffset(c23.x); \
-    uint g_ShadowPcfMode : packoffset(c23.y); \
-    uint g_ShadowPcfSamples : packoffset(c23.z); \
-    float g_ShadowPcfSize : packoffset(c23.w); \
-    float g_ShadowPcssScale : packoffset(c24.x); \
-    uint g_ShadowNearIndex : packoffset(c24.y); \
-    float g_ShadowNearBand : packoffset(c24.z); \
-    float g_ShadowNearRadiusScale : packoffset(c24.w); \
-    float4 g_ShadowNearUV : packoffset(c25); \
-    float2 g_ShadowNearDepth : packoffset(c26.x); \
+    uint g_ShadowNearIndex : packoffset(c23.y); \
+    float g_ShadowNearBand : packoffset(c23.z); \
+    float4 g_ShadowNearUV : packoffset(c24); \
+    float2 g_ShadowNearDepth : packoffset(c25.x); \
     float2 g_PixelScaleInv : packoffset(c21.z); \
     uint g_ScaledFetchSlots : packoffset(c22.x); \
     float2 g_FetchScale : packoffset(c22.y);
@@ -181,183 +171,39 @@ float shadowCmp2D(uint resourceDescriptorIndex, float2 texCoord, float ref, bool
     return lerp(lerp(taps.x, taps.y, weights.x), lerp(taps.z, taps.w, weights.x), weights.y);
 }
 
-// Test filters for the sun map. A receiver averages its rewritten taps with
-// equal weights against one reference depth, so returning one filter result
-// from every tap makes the average that result. The filter is centred on the
-// mean of the receiver's taps, where the game's own kernel is centred.
+// The near sun map: a second map around the player with the far map's
+// rotation, depth range and resolution, so its UV is the far UV times
+// nearUV.xy plus nearUV.zw and its depth the far depth times nearDepth.x plus
+// nearDepth.y. nearBand is the UV band inside its edge where it fades to the
+// far map, 0 when it is off.
 struct ShadowFilterState
 {
-    uint mode;       // 0 game taps, 1 single tap, 2 box, 3 Poisson disk, 4 PCSS,
-                     // 5 Gaussian box, 6 Gaussian Poisson disk
-    uint samples;    // box: taps per side; Poisson and PCSS: tap count
-    float radius;    // UV half-width: the game kernel's, times the size setting
-    float size;      // shadow_pcf_size, which PCSS applies to the light size
-    float pcssScale; // UV of penumbra per unit of depth difference
-    // The near map: a second, smaller sun map with the far map's rotation and
-    // depth range, so its UV is the far UV times nearUV.xy plus nearUV.zw and
-    // its depth the far depth times nearDepth.x plus nearDepth.y. nearBand is
-    // the UV band inside its edge where it fades to the far map, 0 when off.
     uint nearIndex;
     float nearBand;
-    float nearRadiusScale;
     float4 nearUV;
     float2 nearDepth;
-    // The mean of the receiver's taps, where the game kernel is centred.
+    // Taken from the mean of the receiver's taps, where the game kernel is
+    // centred, so every tap of a pixel blends with one weight.
     bool centreValid;
-    float2 centre;
-    bool valid;
-    float ref;
-    float value;
+    float nearWeight;
+    float2 nearOffset;
 };
 
-// The game kernel reaches about 1.5/1024 of the map from its centre at
-// scale 1, and g_ShadowPcfScale holds that width constant in the world.
-ShadowFilterState makeShadowFilterState(uint mode, uint samples, float size, float pcfScale, float pcssScale)
+ShadowFilterState makeShadowFilterState(uint nearIndex, float nearBand, float4 nearUV, float2 nearDepth)
 {
     ShadowFilterState state = (ShadowFilterState)0;
-    state.mode = mode;
-    state.samples = samples;
-    state.radius = size * pcfScale * (1.5 / 1024.0);
-    state.size = size;
-    state.pcssScale = pcssScale;
+    state.nearIndex = nearIndex;
+    state.nearBand = nearBand;
+    state.nearUV = nearUV;
+    state.nearDepth = nearDepth;
     return state;
 }
 
-void setShadowNear(inout ShadowFilterState state, uint index, float band, float radiusScale, float4 uv, float2 depth)
-{
-    state.nearIndex = index;
-    state.nearBand = band;
-    state.nearRadiusScale = radiusScale;
-    state.nearUV = uv;
-    state.nearDepth = depth;
-}
-
-// How much of the near map a point at far UV uv takes: 1 well inside it, 0
-// outside, fading over nearBand inside its edge.
-float shadowNearWeight(ShadowFilterState state, float2 nearUV)
-{
-    [branch] if (state.nearBand <= 0.0)
-        return 0.0;
-    float2 edge = min(nearUV, 1.0 - nearUV);
-    return saturate(min(edge.x, edge.y) / state.nearBand);
-}
-
-static const float2 kShadowPoisson[16] =
-{
-    float2(-0.94201624, -0.39906216), float2(0.94558609, -0.76890725),
-    float2(-0.09418410, -0.92938870), float2(0.34495938, 0.29387760),
-    float2(-0.91588581, 0.45771432), float2(-0.81544232, -0.87912464),
-    float2(-0.38277543, 0.27676845), float2(0.97484398, 0.75648379),
-    float2(0.44323325, -0.97511554), float2(0.53742981, -0.47373420),
-    float2(-0.26496911, -0.41893023), float2(0.79197514, 0.19090188),
-    float2(-0.24188840, 0.99706507), float2(-0.81409955, 0.91437590),
-    float2(0.19984126, 0.78641367), float2(0.14383161, -0.14100790)
-};
-
-// Gaussian weight of a tap at offset/radius = d, with sigma at half the
-// radius, so the rim weighs e^-2 of the centre and the steps fade out.
-float shadowFilterWeight(float2 d, bool gaussian)
-{
-    return gaussian ? exp(-2.0 * dot(d, d)) : 1.0;
-}
-
-float shadowFilterBox(uint index, float2 uv, float ref, bool hardware, uint side, float radius, bool gaussian)
-{
-    side = clamp(side, 2u, 9u);
-    float step = 2.0 * radius / float(side - 1);
-    float middle = 0.5 * float(side - 1);
-    float sum = 0.0;
-    float total = 0.0;
-    for (uint y = 0; y < side; ++y)
-        for (uint x = 0; x < side; ++x)
-        {
-            float2 d = (float2(x, y) - middle) / middle;
-            float w = shadowFilterWeight(d, gaussian);
-            sum += w * shadowCmp2D(index, uv + d * radius, ref, hardware);
-            total += w;
-        }
-    return sum / total;
-}
-
-float shadowFilterPoisson(uint index, float2 uv, float ref, bool hardware, uint count, float radius, bool gaussian)
-{
-    count = clamp(count, 4u, 16u);
-    float sum = 0.0;
-    float total = 0.0;
-    for (uint i = 0; i < count; ++i)
-    {
-        float w = shadowFilterWeight(kShadowPoisson[i], gaussian);
-        sum += w * shadowCmp2D(index, uv + kShadowPoisson[i] * radius, ref, hardware);
-        total += w;
-    }
-    return sum / total;
-}
-
-// Percentage-closer soft shadows: the average depth of the blockers around
-// the receiver sets the penumbra, so contact points stay sharp.
-float shadowFilterPcss(uint index, float2 uv, float ref, bool hardware, uint count, ShadowFilterState state)
-{
-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[index];
-    int2 dimensions = int2(getTexture2DDimensions(texture));
-    count = clamp(count, 4u, 16u);
-    float search = state.radius * 4.0;
-    float blockers = 0.0;
-    float found = 0.0;
-    for (uint i = 0; i < count; ++i)
-    {
-        int2 texel = clamp(int2((uv + kShadowPoisson[i] * search) * dimensions), int2(0, 0), dimensions - 1);
-        float depth = texture.Load(int3(texel, 0)).x;
-        if (depth < ref)
-        {
-            blockers += depth;
-            found += 1.0;
-        }
-    }
-    if (found == 0.0)
-        return 1.0;
-    float texelSize = 1.0 / float(dimensions.x);
-    float penumbra = (ref - blockers / found) * state.pcssScale * state.size;
-    float radius = clamp(penumbra, texelSize, state.radius * 8.0);
-    return shadowFilterPoisson(index, uv, ref, hardware, count, radius, false);
-}
-
-// One map's filter result at uv, for modes 1 to 6.
-float shadowFilterMap(uint index, float2 uv, float ref, bool hardware, ShadowFilterState state)
-{
-    [branch] if (state.mode == 1)
-        return shadowCmp2D(index, uv, ref, hardware);
-    else if (state.mode == 2 || state.mode == 5)
-        return shadowFilterBox(index, uv, ref, hardware, state.samples, state.radius, state.mode == 5);
-    else if (state.mode == 3 || state.mode == 6)
-        return shadowFilterPoisson(index, uv, ref, hardware, state.samples, state.radius, state.mode == 6);
-    return shadowFilterPcss(index, uv, ref, hardware, state.samples, state);
-}
-
-// The far map's result at uv, blended into the near map's where the filter
-// centre is inside it. The near map keeps the far filter's width in its own
-// texels, so the same setting is sharper there: a tap's offset from the centre
-// is scaled to the near map's texels rather than carried over in the world,
-// where the game's six sparse taps would print six shifted copies of an edge.
-float shadowFilterBlend(uint index, float2 uv, float2 centre, float ref, bool hardware, ShadowFilterState state)
-{
-    float2 nearCentre = centre * state.nearUV.xy + state.nearUV.zw;
-    float2 nearUV = nearCentre + (uv - centre) * state.nearRadiusScale;
-    float weight = shadowNearWeight(state, nearCentre);
-    float farValue = 0.0;
-    [branch] if (weight < 1.0)
-        farValue = state.mode == 0 ? shadowCmp2D(index, uv, ref, hardware)
-                              : shadowFilterMap(index, uv, ref, hardware, state);
-    [branch] if (weight <= 0.0)
-        return farValue;
-    float nearRef = ref * state.nearDepth.x + state.nearDepth.y;
-    ShadowFilterState nearState = state;
-    nearState.radius *= state.nearRadiusScale;
-    nearState.pcssScale *= state.nearUV.x;
-    float nearValue = state.mode == 0 ? shadowCmp2D(state.nearIndex, nearUV, nearRef, hardware)
-                                 : shadowFilterMap(state.nearIndex, nearUV, nearRef, hardware, nearState);
-    return lerp(farValue, nearValue, weight);
-}
-
+// One of the game's PCF taps on the far map, blended into the same tap on the
+// near map where the kernel centre is inside it. The tap keeps its offset from
+// the centre in UV, which at the same resolution is the same count of texels,
+// so the kernel stays as tight as the game's instead of spreading over the
+// finer map and printing shifted copies of an edge.
 float shadowFilterTap(uint index, float2 taps[8], uint tapCount, uint tap, float ref, bool hardware, inout ShadowFilterState state)
 {
     [branch] if (!state.centreValid)
@@ -365,19 +211,21 @@ float shadowFilterTap(uint index, float2 taps[8], uint tapCount, uint tap, float
         float2 centre = 0.0;
         for (uint i = 0; i < tapCount; ++i)
             centre += taps[i];
-        state.centre = centre / float(tapCount);
+        centre /= float(tapCount);
+        float2 nearCentre = centre * state.nearUV.xy + state.nearUV.zw;
+        float2 edge = min(nearCentre, 1.0 - nearCentre);
+        state.nearWeight = state.nearBand > 0.0 ? saturate(min(edge.x, edge.y) / state.nearBand) : 0.0;
+        state.nearOffset = nearCentre - centre;
         state.centreValid = true;
     }
-    [branch] if (state.mode == 0)
-        return shadowFilterBlend(index, taps[tap], state.centre, ref, hardware, state);
-    if (state.valid && state.ref == ref)
-        return state.value;
 
-    float value = shadowFilterBlend(index, state.centre, state.centre, ref, hardware, state);
-    state.valid = true;
-    state.ref = ref;
-    state.value = value;
-    return value;
+    float farValue = 0.0;
+    [branch] if (state.nearWeight < 1.0)
+        farValue = shadowCmp2D(index, taps[tap], ref, hardware);
+    [branch] if (state.nearWeight <= 0.0)
+        return farValue;
+    float nearValue = shadowCmp2D(state.nearIndex, taps[tap] + state.nearOffset, ref * state.nearDepth.x + state.nearDepth.y, hardware);
+    return lerp(farValue, nearValue, state.nearWeight);
 }
 #endif
 

@@ -1794,8 +1794,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
         if (hasShadowTexture)
         {
             println("\tbool useShadowComparison = (g_ShadowComparisonSlots & (1u << {})) != 0;", shadowTextureSlot);
-            out += "\tShadowFilterState shadowFilterState = makeShadowFilterState(g_ShadowPcfMode, g_ShadowPcfSamples, g_ShadowPcfSize, g_ShadowPcfScale, g_ShadowPcssScale);\n";
-            out += "\tsetShadowNear(shadowFilterState, g_ShadowNearIndex, g_ShadowNearBand, g_ShadowNearRadiusScale, g_ShadowNearUV, g_ShadowNearDepth);\n";
+            out += "\tShadowFilterState shadowFilterState = makeShadowFilterState(g_ShadowNearIndex, g_ShadowNearBand, g_ShadowNearUV, g_ShadowNearDepth);\n";
             out += "\tfloat2 shadowTapUV[8] = (float2[8])0;\n";
         }
 #endif
