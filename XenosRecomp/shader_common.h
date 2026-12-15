@@ -183,8 +183,8 @@ struct ShadowFilterState
     float4 nearUV;
     float2 nearDepth;
     // Taken from the mean of the receiver's taps, where the game kernel is
-    // centred, so every tap of a pixel blends with one weight.
-    bool centreValid;
+    // centered, so every tap of a pixel blends with one weight.
+    bool centerValid;
     float nearWeight;
     float2 nearOffset;
 };
@@ -200,23 +200,22 @@ ShadowFilterState makeShadowFilterState(uint nearIndex, float nearBand, float4 n
 }
 
 // One of the game's PCF taps on the far map, blended into the same tap on the
-// near map where the kernel centre is inside it. The tap keeps its offset from
-// the centre in UV, which at the same resolution is the same count of texels,
-// so the kernel stays as tight as the game's instead of spreading over the
-// finer map and printing shifted copies of an edge.
+// near map where the kernel center is inside it. The tap keeps its offset from
+// the center in UV, the same count of texels at the same resolution, so the
+// kernel stays as tight as the game's and prints no shifted copies of an edge.
 float shadowFilterTap(uint index, float2 taps[8], uint tapCount, uint tap, float ref, bool hardware, inout ShadowFilterState state)
 {
-    [branch] if (!state.centreValid)
+    [branch] if (!state.centerValid)
     {
-        float2 centre = 0.0;
+        float2 center = 0.0;
         for (uint i = 0; i < tapCount; ++i)
-            centre += taps[i];
-        centre /= float(tapCount);
-        float2 nearCentre = centre * state.nearUV.xy + state.nearUV.zw;
-        float2 edge = min(nearCentre, 1.0 - nearCentre);
+            center += taps[i];
+        center /= float(tapCount);
+        float2 nearCenter = center * state.nearUV.xy + state.nearUV.zw;
+        float2 edge = min(nearCenter, 1.0 - nearCenter);
         state.nearWeight = state.nearBand > 0.0 ? saturate(min(edge.x, edge.y) / state.nearBand) : 0.0;
-        state.nearOffset = nearCentre - centre;
-        state.centreValid = true;
+        state.nearOffset = nearCenter - center;
+        state.centerValid = true;
     }
 
     float farValue = 0.0;

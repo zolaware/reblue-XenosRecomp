@@ -1647,15 +1647,18 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 // (bd_shadow_distance), so re-anchor each such component on
                 // g_ShadowPcfScale (SharedConstants c20.z, byte 328, =
                 // max(1/distance, 1024/dimension)). Bit-exact identity at
-                // scale 1.0 for anchored taps. Gated to pixel shaders sampling ShadowTexture;
-                // the +/-3/1024 window (anchors excluded) matches exactly the
-                // kernel literals across every BD receiver and nothing else.
+                // scale 1.0 for the anchored taps. Gated to pixel shaders
+                // sampling ShadowTexture, where the +/-3/1024 window (anchors
+                // excluded) matches exactly the kernel literals across every
+                // BD receiver and nothing else.
                 auto shadowKernelComponent = [&](uint32_t u) -> std::string
                 {
                     if (hasShadowTexture)
                     {
-                        // The raw 1/1024 stride staggers neighboring pixels,
-                        // producing a checkerboard even with bilinear PCF.
+                        // The raw 1/1024 stride is BD's per-pixel jitter. It
+                        // moves neighboring pixels' kernels up to a 1x texel
+                        // apart, which prints a checkerboard. Zeroed in every
+                        // receiver, with or without the near map.
                         if (u == 0x3A800000)
                             return "0.0f";
                         float f;
