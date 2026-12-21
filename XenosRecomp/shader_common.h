@@ -40,7 +40,27 @@ struct PushConstants
     uint64_t SharedConstants;
 };
 
-[[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;
+// The addresses are read as 32-bit pairs. Adreno drivers return the value at byte 16 for a 64-bit
+// push constant at byte 8.
+struct PushConstantWords
+{
+    uint2 VertexShaderConstants;
+    uint2 PixelShaderConstants;
+    uint2 SharedConstants;
+};
+
+[[vk::push_constant]] ConstantBuffer<PushConstantWords> g_PushConstantWords;
+
+uint64_t MakeAddress(uint2 words)
+{
+    return (uint64_t(words.y) << 32) | uint64_t(words.x);
+}
+
+static const PushConstants g_PushConstants = {
+    MakeAddress(g_PushConstantWords.VertexShaderConstants),
+    MakeAddress(g_PushConstantWords.PixelShaderConstants),
+    MakeAddress(g_PushConstantWords.SharedConstants)
+};
 
 #ifdef REBLUE_RECOMP
 // 256-bit boolean register file (BD bool addresses reach ~158), then per-usage 16-bit-pair swap masks.
