@@ -366,12 +366,18 @@ float4 swapFloats(uint swappedMask, float4 value, uint semanticIndex)
 }
 
 // Recover X360 integer-cast-to-float TEXCOORDs from R16G16(B16A16)_UINT bindings (sign-extend low 16 bits).
+// Bit 16 + N marks TEXCOORD<N> bound R16G16(B16A16)_SNORM on a device without
+// SSCALED vertex buffers, and the scale by 32767 recovers the raw integer.
 float4 sintTexcoord(uint mask, float4 value, uint semanticIndex)
 {
     if ((mask & (1u << semanticIndex)) != 0)
     {
         int4 si = (int4(asuint(value)) << 16) >> 16;
         return float4(si);
+    }
+    if ((mask & (0x10000u << semanticIndex)) != 0)
+    {
+        return round(value * 32767.0);
     }
     return value;
 }
