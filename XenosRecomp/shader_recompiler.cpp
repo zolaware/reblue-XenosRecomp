@@ -2262,6 +2262,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
             {
                 if (isPixelShader)
                 {
+                #ifdef REBLUE_RECOMP
+                    out += "#ifdef ALPHA_TEST\n";
+                    indent();
+                    out += "clip(oC0.w - g_AlphaThreshold);\n";
+                    out += "#endif\n";
+                #else
                     specConstantsMask |= SPEC_CONSTANT_ALPHA_TEST;
 
                     indent();
@@ -2274,6 +2280,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
 
                     indent();
                     out += "}";
+                #endif
 
                 #ifdef UNLEASHED_RECOMP
                     specConstantsMask |= SPEC_CONSTANT_ALPHA_TO_COVERAGE;

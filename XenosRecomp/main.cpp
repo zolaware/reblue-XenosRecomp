@@ -24,11 +24,17 @@ static void writeAllBytes(const char* filePath, const void* data, size_t dataSiz
     fclose(file);
 }
 
+struct ShaderVariant
+{
+    IDxcBlob* dxil = nullptr;
+    std::vector<uint8_t> spirv;
+};
+
 struct RecompiledShader
 {
     uint8_t* data = nullptr;
-    IDxcBlob* dxil = nullptr;
-    std::vector<uint8_t> spirv;
+    // Index 1 is a pixel shader that discards on the alpha test.
+    ShaderVariant variants[2];
     uint32_t specConstantsMask = 0;
     std::string sourceName;
 };
@@ -185,35 +191,44 @@ int main(int argc, char** argv)
 
                 thread_local DxcCompiler dxcCompiler;
 
+                auto compileVariant = [&](ShaderVariant& variant, bool alphaTest)
+                {
 #ifdef XENOS_RECOMP_DXIL
-                shader.dxil = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, recompiler.specConstantsMask != 0, false);
-                if (shader.dxil == nullptr)
-                {
-                    recordFailure("dxc-dxil-compile-failed");
-                    return;
-                }
-                if (*(reinterpret_cast<uint32_t*>(shader.dxil->GetBufferPointer()) + 1) == 0)
-                {
-                    recordFailure("dxil-not-signed");
-                    return;
-                }
+                    variant.dxil = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, recompiler.specConstantsMask != 0, false, alphaTest);
+                    if (variant.dxil == nullptr)
+                    {
+                        recordFailure("dxc-dxil-compile-failed");
+                        return false;
+                    }
+                    if (*(reinterpret_cast<uint32_t*>(variant.dxil->GetBufferPointer()) + 1) == 0)
+                    {
+                        recordFailure("dxil-not-signed");
+                        return false;
+                    }
 #endif
 
-                IDxcBlob* spirv = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, false, true);
-                if (spirv == nullptr)
-                {
-                    recordFailure("dxc-spirv-compile-failed");
-                    return;
-                }
+                    IDxcBlob* spirv = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, false, true, alphaTest);
+                    if (spirv == nullptr)
+                    {
+                        recordFailure("dxc-spirv-compile-failed");
+                        return false;
+                    }
 
-                if (!smolv::Encode(spirv->GetBufferPointer(), spirv->GetBufferSize(), shader.spirv, smolv::kEncodeFlagStripDebugInfo))
-                {
+                    const bool encoded = smolv::Encode(spirv->GetBufferPointer(), spirv->GetBufferSize(), variant.spirv, smolv::kEncodeFlagStripDebugInfo);
                     spirv->Release();
-                    recordFailure("smolv-encode-failed");
-                    return;
-                }
+                    if (!encoded)
+                        recordFailure("smolv-encode-failed");
 
-                spirv->Release();
+                    return encoded;
+                };
+
+                if (!compileVariant(shader.variants[0], false))
+                    return;
+
+#ifdef REBLUE_RECOMP
+                if (recompiler.isPixelShader && !compileVariant(shader.variants[1], true))
+                    return;
+#endif
 
                 size_t currentProgress = ++progress;
                 if ((currentProgress % 10) == 0 || (currentProgress == shaders.size() - 1))
@@ -243,16 +258,38 @@ int main(int argc, char** argv)
 
         for (auto& [hash, shader] : shaders)
         {
-            f.println("\t{{ 0x{:X}, {}, {}, {}, {}, {} }},",
-                hash, dxil.size(), (shader.dxil != nullptr) ? shader.dxil->GetBufferSize() : 0, spirv.size(), shader.spirv.size(), shader.specConstantsMask);
+            size_t dxilOffsets[2]{};
+            size_t dxilSizes[2]{};
+            size_t spirvOffsets[2]{};
+            size_t spirvSizes[2]{};
 
-            if (shader.dxil != nullptr)
+            for (size_t i = 0; i < std::size(shader.variants); i++)
             {
-                dxil.insert(dxil.end(), reinterpret_cast<uint8_t *>(shader.dxil->GetBufferPointer()),
-                    reinterpret_cast<uint8_t *>(shader.dxil->GetBufferPointer()) + shader.dxil->GetBufferSize());
+                const ShaderVariant& variant = shader.variants[i];
+
+                if (variant.dxil != nullptr)
+                {
+                    auto dxilData = reinterpret_cast<const uint8_t*>(variant.dxil->GetBufferPointer());
+                    dxilOffsets[i] = dxil.size();
+                    dxilSizes[i] = variant.dxil->GetBufferSize();
+                    dxil.insert(dxil.end(), dxilData, dxilData + dxilSizes[i]);
+                }
+
+                if (!variant.spirv.empty())
+                {
+                    spirvOffsets[i] = spirv.size();
+                    spirvSizes[i] = variant.spirv.size();
+                    spirv.insert(spirv.end(), variant.spirv.begin(), variant.spirv.end());
+                }
             }
-            
-            spirv.insert(spirv.end(), shader.spirv.begin(), shader.spirv.end());
+
+#ifdef REBLUE_RECOMP
+            f.println("\t{{ 0x{:X}, {{ {{ {}, {} }}, {{ {}, {} }} }}, {{ {{ {}, {} }}, {{ {}, {} }} }} }},",
+                hash, dxilOffsets[0], dxilSizes[0], dxilOffsets[1], dxilSizes[1], spirvOffsets[0], spirvSizes[0], spirvOffsets[1], spirvSizes[1]);
+#else
+            f.println("\t{{ 0x{:X}, {}, {}, {}, {}, {} }},",
+                hash, dxilOffsets[0], dxilSizes[0], spirvOffsets[0], spirvSizes[0], shader.specConstantsMask);
+#endif
         }
 
         f.println("}};");

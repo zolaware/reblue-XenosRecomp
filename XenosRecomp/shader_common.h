@@ -1,8 +1,10 @@
 #ifndef SHADER_COMMON_H_INCLUDED
 #define SHADER_COMMON_H_INCLUDED
 
-#define SPEC_CONSTANT_R11G11B10_NORMAL  (1 << 0)
-#define SPEC_CONSTANT_ALPHA_TEST        (1 << 1)
+#ifndef REBLUE_RECOMP
+    #define SPEC_CONSTANT_R11G11B10_NORMAL  (1 << 0)
+    #define SPEC_CONSTANT_ALPHA_TEST        (1 << 1)
+#endif
 
 #ifdef UNLEASHED_RECOMP
     #define SPEC_CONSTANT_BICUBIC_GI_FILTER (1 << 2)
@@ -25,8 +27,8 @@
     X(TexCoord,  2,  9) \
     X(Color,     0, 10)
 
-// SPEC_CONSTANTS_ONLY keeps the HLSL below out of host C++ TUs, which IntelliSense would otherwise parse.
-#if (!defined(__cplusplus) || defined(__INTELLISENSE__)) && !defined(SHADER_COMMON_SPEC_CONSTANTS_ONLY)
+// SHADER_COMMON_HOST keeps the HLSL below out of host C++ TUs, which IntelliSense would otherwise parse.
+#if (!defined(__cplusplus) || defined(__INTELLISENSE__)) && !defined(SHADER_COMMON_HOST)
 
 #define FLT_MIN asfloat(0xff7fffff)
 #define FLT_MAX asfloat(0x7f7fffff)
@@ -84,9 +86,11 @@ static const PushConstants g_PushConstants = {
 #define g_AlphaThreshold           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 272)
 #endif
 
+#ifndef REBLUE_RECOMP
 [[vk::constant_id(0)]] const uint g_SpecConstants = 0;
 
 #define g_SpecConstants() g_SpecConstants
+#endif
 
 #else
 
@@ -116,7 +120,9 @@ static const PushConstants g_PushConstants = {
     float g_AlphaThreshold : packoffset(c17.x);
 #endif
 
+#ifndef REBLUE_RECOMP
 uint g_SpecConstants();
+#endif
 
 #endif
 
