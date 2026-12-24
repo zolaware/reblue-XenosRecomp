@@ -160,7 +160,7 @@ float2 getWeights2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, f
 
 #ifdef REBLUE_RECOMP
 #ifdef __spirv__
-[[vk::binding(0, 5)]]
+[[vk::binding(1, 4)]]
 #endif
 SamplerComparisonState g_ShadowSampler : register(s0, space4);
 
