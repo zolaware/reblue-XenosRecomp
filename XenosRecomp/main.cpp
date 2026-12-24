@@ -177,6 +177,12 @@ int main(int argc, char** argv)
                     writeAllBytes(path.string().c_str(), contents.data(), contents.size());
                 }
 
+                if (recompiler.hasUnknownVertexInput)
+                {
+                    recordFailure("vertex-input-without-location");
+                    return;
+                }
+
                 thread_local DxcCompiler dxcCompiler;
 
 #ifdef XENOS_RECOMP_DXIL

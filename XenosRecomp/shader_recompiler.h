@@ -36,6 +36,8 @@ struct ShaderRecompiler : StringBuffer
     // emitted (then-branch close is part of the event, not ifEndLabels).
     std::unordered_set<uint32_t> elseLabels;
     uint32_t specConstantsMask = 0;
+    // A vertex input whose semantic has no location. The shader is not usable.
+    bool hasUnknownVertexInput = false;
 
 #ifdef UNLEASHED_RECOMP
     bool hasMtxProjection = false;
@@ -57,6 +59,8 @@ struct ShaderRecompiler : StringBuffer
 
     void printDstSwizzle(uint32_t dstSwizzle, bool operand);
     void printDstSwizzle01(uint32_t dstRegister, uint32_t dstSwizzle);
+
+    uint32_t findVertexInputLocation(const VertexElement& vertexElement);
 
     void recompile(const VertexFetchInstruction& instr, uint32_t address);
     void recompile(const TextureFetchInstruction& instr, bool bicubic);

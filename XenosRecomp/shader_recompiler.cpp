@@ -18,21 +18,11 @@ static constexpr const char* USAGE_TYPES[] =
     "float4", // POSITION
     "float4", // BLENDWEIGHT
     "uint4", // BLENDINDICES
-#ifdef REBLUE_RECOMP
-    // BD IA-decodes SNORM normals to float; swapFloats() undoes the engine int16-pair swap, DEC3N goes through tfetchR11G11B10().
-    "float4", // NORMAL
-#else
     "uint4", // NORMAL
-#endif
     "float4", // PSIZE
     "float4", // TEXCOORD
-#ifdef REBLUE_RECOMP
-    "float4", // TANGENT
-    "float4", // BINORMAL
-#else
     "uint4", // TANGENT
     "uint4", // BINORMAL
-#endif
     "float4", // TESSFACTOR
     "float4", // POSITIONT
     "float4", // COLOR
@@ -173,6 +163,18 @@ void ShaderRecompiler::printDstSwizzle01(uint32_t dstRegister, uint32_t dstSwizz
     }
 }
 
+uint32_t ShaderRecompiler::findVertexInputLocation(const VertexElement& vertexElement)
+{
+    for (auto& usageLocation : USAGE_LOCATIONS)
+    {
+        if (usageLocation.usage == vertexElement.usage && usageLocation.usageIndex == vertexElement.usageIndex)
+            return usageLocation.location;
+    }
+
+    hasUnknownVertexInput = true;
+    return 0;
+}
+
 void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t address)
 {
     if (instr.isPredicated)
@@ -195,31 +197,7 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
     assert(findResult != vertexElements.end());
 
 #ifdef REBLUE_RECOMP
-    // Wrap each 16-bit-packed semantic in swapFloats() (per-usage mask); TEXCOORD also runs sintTexcoord() for raw-int bindings.
-    switch (findResult->second.usage)
-    {
-    case DeclUsage::Normal:
-        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL;
-        print("tfetchR11G11B10(swapFloats(g_SwappedNormals, ");
-        break;
-    case DeclUsage::Tangent:
-        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL;
-        print("tfetchR11G11B10(swapFloats(g_SwappedTangents, ");
-        break;
-    case DeclUsage::Binormal:
-        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL;
-        print("tfetchR11G11B10(swapFloats(g_SwappedBinormals, ");
-        break;
-    case DeclUsage::BlendWeight:
-        print("swapFloats(g_SwappedBlendWeights, ");
-        break;
-    case DeclUsage::TexCoord:
-        print("sintTexcoord(g_SintTexcoords, swapFloats(g_SwappedTexcoords, ");
-        break;
-    case DeclUsage::Position:
-        print("swapFloats(g_SwappedPositions, ");
-        break;
-    }
+    print("decodeVertexInput(g_VertexInputType({}), ", findVertexInputLocation(findResult->second));
 #else
     switch (findResult->second.usage)
     {
@@ -239,24 +217,8 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
     print("i{}{}", USAGE_VARIABLES[uint32_t(findResult->second.usage)], uint32_t(findResult->second.usageIndex));
 
 #ifdef REBLUE_RECOMP
-    switch (findResult->second.usage)
-    {
-    case DeclUsage::Normal:
-    case DeclUsage::Tangent:
-    case DeclUsage::Binormal:
-        print(", {}))", uint32_t(findResult->second.usageIndex));
-        break;
-
-    case DeclUsage::TexCoord:
-        print(", {}), {})", uint32_t(findResult->second.usageIndex),
-              uint32_t(findResult->second.usageIndex));
-        break;
-
-    case DeclUsage::BlendWeight:
-    case DeclUsage::Position:
-        print(", {})", uint32_t(findResult->second.usageIndex));
-        break;
-    }
+    // An omitted position reads w as 0, which disables its blend weight.
+    out += findResult->second.usage == DeclUsage::Position ? ", 0.0)" : ", 1.0)";
 #else
     switch (findResult->second.usage)
     {
@@ -1567,7 +1529,11 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
 
             value = vertexShader->vertexElementsAndInterpolators[vertexShader->field18 + i];
 
+        #ifdef REBLUE_RECOMP
+            const char* usageType = "uint4";
+        #else
             const char* usageType = USAGE_TYPES[uint32_t(vertexElement.usage)];
+        #endif
 
         #ifdef UNLEASHED_RECOMP
             if ((vertexElement.usage == DeclUsage::TexCoord && vertexElement.usageIndex == 2 && isMetaInstancer) ||
@@ -1579,18 +1545,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
 
             out += '\t';
 
-            bool locatedInput = false;
-            for (auto& usageLocation : USAGE_LOCATIONS)
-            {
-                if (usageLocation.usage == vertexElement.usage && usageLocation.usageIndex == vertexElement.usageIndex)
-                {
-                    print("[[vk::location({})]] ", usageLocation.location);
-                    locatedInput = true;
-                    break;
-                }
-            }
-            assert(locatedInput);
-
+            print("[[vk::location({})]] ", findVertexInputLocation(vertexElement));
             println("in {0} i{1}{2} : {3}{2},", usageType, USAGE_VARIABLES[uint32_t(vertexElement.usage)],
                 uint32_t(vertexElement.usageIndex), USAGE_SEMANTICS[uint32_t(vertexElement.usage)]);
 
@@ -1645,7 +1600,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 // and 1.0+k anchors plus the raw 1/1024 frac-stagger stride.
                 // Their world footprint scales with the shadow coverage box
                 // (bd_shadow_distance), so re-anchor each such component on
-                // g_ShadowPcfScale (SharedConstants c20.z, byte 328, =
+                // g_ShadowPcfScale (SharedConstants c23.w, byte 380, =
                 // max(1/distance, 1024/dimension)). Bit-exact identity at
                 // scale 1.0 for the anchored taps. Gated to pixel shaders
                 // sampling ShadowTexture, where the +/-3/1024 window (anchors

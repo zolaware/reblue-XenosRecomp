@@ -10,8 +10,8 @@
     #define SPEC_CONSTANT_REVERSE_Z         (1 << 4)
 #endif
 
-// SPIR-V vertex input locations, shared with reblue's host input-layout
-// builder. A semantic missing here gets no location from the emitter.
+// Vertex input locations, shared with reblue's host input layout builder. A vertex shader that reads
+// a semantic missing here fails to build.
 #define REBLUE_VERTEX_INPUT_LOCATIONS(X) \
     X(Position,  0,  0) \
     X(Position,  1,  1) \
@@ -63,18 +63,12 @@ static const PushConstants g_PushConstants = {
 };
 
 #ifdef REBLUE_RECOMP
-// 256-bit boolean register file (BD bool addresses reach ~158), then per-usage 16-bit-pair swap masks.
+// 256-bit boolean register file (BD bool addresses reach ~158), then one D3DDECLTYPE per vertex input location.
 #define g_Booleans(i)              vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 256 + (i)*4)
-#define g_SwappedTexcoords         vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 288)
-#define g_HalfPixelOffset          vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 292)
-#define g_AlphaThreshold           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 300)
-#define g_SwappedNormals           vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 304)
-#define g_SwappedBinormals         vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 308)
-#define g_SwappedTangents          vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 312)
-#define g_SwappedBlendWeights      vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 316)
-#define g_SwappedPositions         vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 320)
-#define g_SintTexcoords            vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 324)
-#define g_ShadowPcfScale           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 328)
+#define g_VertexInputType(i)       vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 288 + (i)*4)
+#define g_HalfPixelOffset          vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 408)
+#define g_AlphaThreshold           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 364)
+#define g_ShadowPcfScale           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 380)
 #define g_ShadowComparisonSlots    vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 368)
 #define g_ShadowNearIndex          vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 372)
 #define g_ShadowNearBand           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 376)
@@ -99,16 +93,10 @@ static const PushConstants g_PushConstants = {
 #ifdef REBLUE_RECOMP
 #define DEFINE_SHARED_CONSTANTS() \
     uint4 g_BooleansArr[2] : packoffset(c16); \
-    uint g_SwappedTexcoords : packoffset(c18.x); \
-    float2 g_HalfPixelOffset : packoffset(c18.y); \
-    float g_AlphaThreshold : packoffset(c18.w); \
-    uint g_SwappedNormals : packoffset(c19.x); \
-    uint g_SwappedBinormals : packoffset(c19.y); \
-    uint g_SwappedTangents : packoffset(c19.z); \
-    uint g_SwappedBlendWeights : packoffset(c19.w); \
-    uint g_SwappedPositions : packoffset(c20.x); \
-    uint g_SintTexcoords : packoffset(c20.y); \
-    float g_ShadowPcfScale : packoffset(c20.z); \
+    uint4 g_VertexInputTypesArr[3] : packoffset(c18); \
+    float2 g_HalfPixelOffset : packoffset(c25.z); \
+    float g_AlphaThreshold : packoffset(c22.w); \
+    float g_ShadowPcfScale : packoffset(c23.w); \
     uint g_ShadowComparisonSlots : packoffset(c23.x); \
     uint g_ShadowNearIndex : packoffset(c23.y); \
     float g_ShadowNearBand : packoffset(c23.z); \
@@ -119,6 +107,7 @@ static const PushConstants g_PushConstants = {
     float2 g_FetchScale : packoffset(c22.y);
 
 #define g_Booleans(i) (g_BooleansArr[(i) / 4][(i) % 4])
+#define g_VertexInputType(i) (g_VertexInputTypesArr[(i) / 4][(i) % 4])
 #else
 #define DEFINE_SHARED_CONSTANTS() \
     uint g_Booleans : packoffset(c16.x); \
@@ -344,42 +333,35 @@ float4 tfetchCube(uint resourceDescriptorIndex, uint samplerDescriptorIndex, flo
 }
 
 #ifdef REBLUE_RECOMP
-// DEC3N normal decode; IA binds as R32_UINT so lane .x carries the raw bits (asuint recovers them).
-float4 tfetchR11G11B10(float4 value)
-{
-    if (g_SpecConstants() & SPEC_CONSTANT_R11G11B10_NORMAL)
-    {
-        uint v = asuint(value.x);
-        return float4(
-            (v & 0x00000400 ? -1.0 : 0.0) + ((v & 0x3FF) / 1024.0),
-            (v & 0x00200000 ? -1.0 : 0.0) + (((v >> 11) & 0x3FF) / 1024.0),
-            (v & 0x80000000 ? -1.0 : 0.0) + (((v >> 22) & 0x1FF) / 512.0),
-            0.0);
-    }
-    return value;
-}
+// Bits of a D3DDECLTYPE value. The fetch format is in bits 0-5, and bits 10-21 select the source of
+// each result component (0-3 is a fetched component, 4 is zero, 5 is one).
+#define VERTEX_FORMAT_8_8_8_8      6
+#define VERTEX_FORMAT_16_16        25
+#define VERTEX_FORMAT_16_16_16_16  26
+#define VERTEX_TYPE_INTEGER        (1 << 9)
 
-// Undo the engine bswap32 16-bit-pair swap (.yxwz) for any 16-bit-packed semantic flagged in the mask.
-float4 swapFloats(uint swappedMask, float4 value, uint semanticIndex)
+// Type 0 is an input the vertex declaration omits.
+float4 decodeVertexInput(uint type, uint4 value, float omittedW)
 {
-    return (swappedMask & (1u << semanticIndex)) != 0 ? value.yxwz : value;
-}
+    if (type == 0)
+        return float4(0.0, 0.0, 0.0, omittedW);
 
-// Recover X360 integer-cast-to-float TEXCOORDs from R16G16(B16A16)_UINT bindings (sign-extend low 16 bits).
-// Bit 16 + N marks TEXCOORD<N> bound R16G16(B16A16)_SNORM on a device without
-// SSCALED vertex buffers, and the scale by 32767 recovers the raw integer.
-float4 sintTexcoord(uint mask, float4 value, uint semanticIndex)
-{
-    if ((mask & (1u << semanticIndex)) != 0)
+    uint format = type & 0x3F;
+    uint4 order = (type >> uint4(10, 13, 16, 19)) & 0x7;
+
+    if (format == VERTEX_FORMAT_8_8_8_8)
+        return float4((value.x >> (order * 8)) & 0xFF) / 255.0;
+
+    float4 result = asfloat(value);
+    if (format == VERTEX_FORMAT_16_16 || format == VERTEX_FORMAT_16_16_16_16)
     {
-        int4 si = (int4(asuint(value)) << 16) >> 16;
-        return float4(si);
+        // The 32-bit byte swap of a vertex buffer leaves the first of two 16-bit values in the high half.
+        result = float4(int4(value.x, value.x << 16, value.y, value.y << 16) >> 16);
+        if ((type & VERTEX_TYPE_INTEGER) == 0)
+            result = max(result / 32767.0, -1.0);
     }
-    if ((mask & (0x10000u << semanticIndex)) != 0)
-    {
-        return round(value * 32767.0);
-    }
-    return value;
+
+    return select(order == 4, 0.0, select(order == 5, 1.0, result));
 }
 #else
 float4 tfetchR11G11B10(uint4 value)
